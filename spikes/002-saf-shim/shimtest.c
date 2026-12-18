@@ -13,6 +13,7 @@ int main(int argc, char **argv) {
     int src = open(argv[1], O_RDONLY);  /* goes through __wrap_open (non-/saf/ path) */
     if (src < 0) { perror("open src"); return 1; }
     const char *p = ko_saf_register(src, "book.epub");
+    char fddir[64]; snprintf(fddir, sizeof(fddir), "/saf/.fd/%d/", src);
     printf("virtual path: %s\n", p);
 
     struct stat st;
@@ -38,11 +39,11 @@ int main(int argc, char **argv) {
         fclose(f);
     }
     printf("access R: %d  W: %d\n", access(p, R_OK), access(p, W_OK));
-    printf("open unknown: %d\n", open("/saf/999/nope", O_RDONLY));
+    printf("open unknown: %d\n", open("/saf/.fd/999/nope", O_RDONLY));
 
     /* crengine-style: opendir(dirname) + stat(entry) + open(dirname/entry) */
     char dir[64];
-    snprintf(dir, sizeof(dir), "/saf/%d/", src);
+    snprintf(dir, sizeof(dir), "/saf/.fd/%d/", src);
     struct stat dst;
     printf("stat(dir): %d isdir=%d\n", stat(dir, &dst), S_ISDIR(dst.st_mode));
     DIR *d = opendir(dir);
