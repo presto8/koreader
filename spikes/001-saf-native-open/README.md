@@ -48,6 +48,39 @@ make. That is why a small Java app stands in for crengine/MuPDF here: no NDK or 
 4. The results stream to the terminal. Optional: a second run with an SD-card folder, and a run after
    a reboot (persisted grants should survive; tap *Run tests*).
 
-## Verdict
+## Verdict: PARTIAL, workable with an fd shim (tier C, made cheap)
 
-_Pending device run._
+Run on a **Google Pixel 7, Android 17 (API 37)**, targetSdk 34, no storage permissions, 2 persisted
+tree grants (`Ebooks/`, `Recordings/`). Log: `results-20261218-085420.log` (not committed).
+
+| Test | Result | Meaning |
+|---|---|---|
+| T1 path listdir | `Ebooks/`: **0 entries**. `Recordings/`: 5 entries (a media dir, so FUSE shows names) | FUSE does **not** honour SAF grants for paths. Tier A is dead. |
+| T2 SAF walk | **2–7 ms/entry** | `DocumentsContract` listing is fine for a file browser (cache per dir) |
+| T3 open(direct path) | **FAIL EACCES** (MediaProvider: "Permission to access file … is denied") | No path access to granted files |
+| T5 open("/proc/self/fd/N") | **FAIL EACCES**. FUSE re-checks the real path on reopen | Unmodified engines **can't** be handed `/proc/self/fd/N`. Tier B is dead. |
+| T5c open(readlink target) | **FAIL EACCES** | Same |
+| T6 dup + pread(EOF) + lseek + mmap on the provider fd | **PASS** (497 KB EPUB fully mmapped) | **Everything works on the fd itself.** Tier C is viable |
+| T7 openFileDescriptor | **11–16 ms per file** | OK for opening books; batch or skip for cover scans of large folders |
+| T8 createDocument / pwrite on fd / renameDocument | **PASS** | Writing into granted folders works through SAF + fd |
+| T8b reopen fd path O_RDWR, T8e/T8f direct-path write | **FAIL** EACCES/EPERM | Writes must use the fd too |
+
+### What worked
+- Raw fd I/O (`dup`, `pread`, `lseek`, `mmap`, `pwrite`) on descriptors from `ContentResolver.openFileDescriptor`, for reads and writes.
+- SAF listing, create, rename and delete with persisted grants.
+
+### What didn't
+- Any path-based open of a granted file: direct path, `/proc/self/fd/N`, or the `/mnt/user/...` readlink target. On Android 17 this is the case even for files the app itself created through SAF.
+
+### Surprises
+- The `/proc/self/fd/N` trick that worked on Android 10 is fully closed: FUSE resolves the magic link and re-checks the caller against the real path.
+- `Recordings/` (a media collection dir) lists by path, but its files still can't be opened.
+
+### Recommendation for the real build
+- Path → fd **shim in native code**, rather than patching each engine. KOReader on Android is a single
+  `libkoreader-monolibtic.so`. Link it with `-Wl,--wrap=open,--wrap=open64,--wrap=fopen,--wrap=fopen64,--wrap=stat,...`
+  (or add a small interposer) so that a virtual path such as `/saf/<n>/<file>` (or `/proc/self/fd/N`) returns
+  `dup(N)` + `lseek(0)`, and `fstat` is used for stat. crengine, MuPDF, djvulibre, libarchive and Lua `io.open`
+  then work unchanged. **This is the next spike (002).**
+- Browse with `DocumentsContract` through a JNI `listChildren`, cached per directory.
+- Sidecars go in the data dir (hash/dir metadata mode). Optional writes into the folder use `createDocument` + fd.
