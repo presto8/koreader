@@ -762,6 +762,41 @@ function FileManager:getPlusDialogButtons()
                         end,
                     },
                 })
+                table.insert(buttons, 4, {
+                    {
+                        text = _("Library folders"),
+                        callback = function()
+                            UIManager:close(self.plus_dialog)
+                            self.file_chooser:changeToPath("/saf")
+                        end,
+                    },
+                    {
+                        text = _("Add library folder"),
+                        callback = function()
+                            UIManager:close(self.plus_dialog)
+                            Device:addLibraryFolder()
+                        end,
+                    },
+                })
+                local lib_root = folder:match("^/saf/([^/]+)$")
+                if lib_root and lib_root ~= ".fd" then
+                    table.insert(buttons, 4, {
+                        {
+                            text = T(_("Remove library folder '%1'"), lib_root),
+                            callback = function()
+                                UIManager:close(self.plus_dialog)
+                                UIManager:show(ConfirmBox:new{
+                                    text = T(_("Stop giving PKOReader access to '%1'?\nThe folder and its files are not deleted."), lib_root),
+                                    ok_text = _("Remove"),
+                                    ok_callback = function()
+                                        Device:removeLibraryFolder(lib_root)
+                                        self.file_chooser:changeToPath("/saf")
+                                    end,
+                                })
+                            end,
+                        },
+                    })
+                end
             end
             table.insert(buttons, 4, { -- always after "Paste" button
                 {
