@@ -137,6 +137,11 @@ function Device:otaModel()
 end
 
 function Device:init()
+    -- scoped storage: patch realpath/io.open for /saf paths before other modules cache them
+    if self:_initSafShim() then
+        -- books live in library folders; the app's own folder is only for settings
+        self.home_dir = "/saf"
+    end
     self.screen = require("ffi/framebuffer_android"):new{device = self, debug = logger.dbg}
     self.powerd = require("device/android/powerd"):new{device = self}
 
@@ -206,7 +211,6 @@ function Device:init()
                         local saf_fd, saf_name
                         if android.getPendingSafDocument then
                             saf_fd, saf_name = android.getPendingSafDocument()
-                            logger.info("SAF pending:", saf_fd, saf_name)
                         end
                         if saf_fd then
                             local saf_path = Device:registerSafDocument(saf_fd, saf_name)
@@ -215,6 +219,18 @@ function Device:init()
                                     require("apps/reader/readerui"):showReader(saf_path)
                                 end)
                             end
+                            return
+                        end
+                        -- scoped storage: a library folder was just added or removed?
+                        if android.consumeLibraryChanged and android.consumeLibraryChanged() then
+                            local FileManager = require("apps/filemanager/filemanager")
+                            UIManager:scheduleIn(0.5, function()
+                                if FileManager.instance then
+                                    FileManager.instance.file_chooser:changeToPath("/saf")
+                                else
+                                    FileManager:showFiles("/saf")
+                                end
+                            end)
                             return
                         end
                         -- check if we're resuming from importing content.
@@ -520,8 +536,8 @@ function Device:canExecuteScript(file)
 end
 
 function Device:isValidPath(path)
-    -- scoped storage: documents opened through the native /saf/ shim
-    if path and path:sub(1, 5) == "/saf/" then
+    -- scoped storage: virtual /saf paths are read-only (no import/move into them)
+    if path and (path == "/saf" or path:sub(1, 5) == "/saf/") then
         return false
     end
     -- the fast check
@@ -540,20 +556,121 @@ function Device:isValidPath(path)
     end
 end
 
---- Scoped storage: hand a SAF file descriptor to the native shim in libkoreader-monolibtic,
--- which serves open/fopen/stat of the returned "/saf/<fd>/<name>" path from that fd.
-function Device:registerSafDocument(fd, name)
-    local ffi = require("ffi")
-    if not self._saf_shim then
-        ffi.cdef[[const char *ko_saf_register(int fd, const char *name);]]
-        local ok, lib = pcall(ffi.load, android.nativeLibraryDir .. "/libkoreader-monolibtic.so")
-        if not ok then
-            logger.err("SAF shim: cannot load monolibtic:", lib)
-            return
-        end
-        self._saf_shim = lib
+--- Scoped storage: load the native shim (koreader-base safshim.c) and bridge Lua to it.
+-- Paths under /saf/ are served by the shim inside libkoreader-monolibtic:
+--   /saf/.fd/<fd>/<name>  single documents opened with the system picker,
+--   /saf/<Folder>/...     library folders (persisted tree grants, listed via JNI).
+-- Lua's own io library (libluajit) and realpath() aren't wrapped, so patch those here.
+function Device:_initSafShim()
+    if self._saf_shim ~= nil then return self._saf_shim end
+    self._saf_shim = false
+    if not (android.isScopedStorage and android.isScopedStorage()) then return false end
+    ffi.cdef[[
+const char *ko_saf_register(int fd, const char *name);
+int ko_saf_init(void *vm, void *activity);
+int ko_saf_open(const char *path);
+]]
+    local ok, lib = pcall(ffi.load, android.nativeLibraryDir .. "/libkoreader-monolibtic.so")
+    if not ok then
+        logger.err("SAF shim: cannot load monolibtic:", lib)
+        return false
     end
-    local p = self._saf_shim.ko_saf_register(fd, name or "document")
+    if lib.ko_saf_init(android.app.activity.vm, android.app.activity.clazz) ~= 0 then
+        logger.warn("SAF shim: library folders unavailable (init failed)")
+    end
+    self._saf_shim = lib
+
+    local function is_saf(path)
+        return type(path) == "string" and (path == "/saf" or path:sub(1, 5) == "/saf/")
+    end
+    -- realpath(): libc doesn't know /saf; keep such paths as they are (normalized).
+    local orig_realpath = FFIUtil.realpath
+    FFIUtil.realpath = function(path)
+        if is_saf(path) then
+            if lfs.attributes(path, "mode") == nil then return nil end
+            path = path:gsub("/+", "/"):gsub("(.)/$", "%1")
+            return path
+        end
+        return orig_realpath(path)
+    end
+    -- io.open(): read-only access to /saf paths through the shim. A provider fd can't be turned
+    -- into a Lua file (reopening /proc/self/fd/N is denied by FUSE), so return a small file-like
+    -- object over the fd supporting what KOReader uses: read(n|"*a"|"*l"), seek, lines, close.
+    local SafFile = {}
+    SafFile.__index = SafFile
+    local buf = ffi.new("uint8_t[?]", 65536)
+    function SafFile:_readn(n)
+        local parts, got = {}, 0
+        while got < n do
+            local r = tonumber(C.read(self.fd, buf, math.min(65536, n - got)))
+            if r <= 0 then break end
+            parts[#parts + 1] = ffi.string(buf, r)
+            got = got + r
+        end
+        if got == 0 and n > 0 then return nil end
+        return table.concat(parts)
+    end
+    function SafFile:read(fmt)
+        if self.fd < 0 then return nil, "closed file" end
+        fmt = fmt or "*l"
+        if type(fmt) == "number" then return self:_readn(fmt) end
+        if fmt:sub(1, 1) == "*" then fmt = fmt:sub(2) end
+        if fmt:sub(1, 1) == "a" then return self:_readn(math.huge) or "" end
+        if fmt:sub(1, 1) == "l" or fmt:sub(1, 1) == "L" then
+            local line = {}
+            while true do
+                local c = self:_readn(1)
+                if c == nil then break end
+                if c == "\n" then
+                    if fmt:sub(1, 1) == "L" then line[#line + 1] = c end
+                    return table.concat(line)
+                end
+                line[#line + 1] = c
+            end
+            return #line > 0 and table.concat(line) or nil
+        end
+        return nil, "unsupported read format"
+    end
+    function SafFile:lines() return function() return self:read("*l") end end
+    function SafFile:seek(whence, offset)
+        local w = ({ set = 0, cur = 1, ["end"] = 2 })[whence or "cur"] or 1
+        local pos = tonumber(C.lseek(self.fd, offset or 0, w))
+        if pos < 0 then return nil, "seek failed" end
+        return pos
+    end
+    function SafFile:close()
+        if self.fd >= 0 then C.close(self.fd); self.fd = -1 end
+        return true
+    end
+    function SafFile:write() return nil, "Read-only file system" end
+    function SafFile:flush() return true end
+    function SafFile:setvbuf() return true end
+
+    local orig_io_open = io.open
+    io.open = function(path, mode) -- luacheck: ignore 122
+        if is_saf(path) then
+            mode = mode or "r"
+            if mode:find("[wa+]") then
+                return nil, path .. ": Read-only file system", 30
+            end
+            local fd = lib.ko_saf_open(path)
+            if fd < 0 then
+                return nil, path .. ": No such file or directory", 2
+            end
+            return setmetatable({ fd = fd }, SafFile)
+        end
+        return orig_io_open(path, mode)
+    end
+    logger.info("SAF shim: ready")
+    return lib
+end
+
+--- Scoped storage: hand a SAF file descriptor to the native shim, which serves
+-- open/fopen/stat of the returned "/saf/.fd/<fd>/<name>" path from that fd.
+function Device:registerSafDocument(fd, name)
+    local lib = self:_initSafShim()
+    if not lib then return end
+    local p = lib.ko_saf_register(fd, name or "document")
     if p == nil then
         logger.err("SAF shim: register failed for fd", fd)
         return
@@ -569,6 +686,18 @@ end
 
 function Device:openSafDocument()
     android.safOpenDocument()
+end
+
+function Device:getLibraryFolders()
+    return android.getLibraryFolders()
+end
+
+function Device:addLibraryFolder()
+    android.addLibraryFolder()
+end
+
+function Device:removeLibraryFolder(name)
+    return android.removeLibraryFolder(name)
 end
 
 function Device:showLightDialog()
