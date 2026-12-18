@@ -2,6 +2,8 @@
 
 Draft. Decisions marked **[spike]** wait on the results of `spikes/001-saf-native-open`.
 
+**Status:** spike 001 ran on a Pixel 7 with Android 17 and the result is **tier C**. Path access and the `/proc/self/fd/N` reopen are both denied; raw fd I/O works. Plan: a native path→fd shim instead of per-engine patches (see the spike 001 verdict).
+
 ## Today
 
 | Where | What |
@@ -42,4 +44,4 @@ No `MANAGE_EXTERNAL_STORAGE`. The user grants one or more **library folders** wi
 
 ## Next step
 
-Run spike 001 on a real Android 11+ device (`spikes/001-saf-native-open/run.sh`), record the results in its README, and pick a tier.
+Spike 002: in `libkoreader-monolibtic.so`, wrap `open`/`fopen`/`stat` (linker `--wrap` or an interposer) so a virtual path like `/saf/<fd>/<name>` maps to `dup(fd)` + `lseek(0)`. Prove it by opening one SAF-picked EPUB and one PDF in PKOReader with no storage permission.
