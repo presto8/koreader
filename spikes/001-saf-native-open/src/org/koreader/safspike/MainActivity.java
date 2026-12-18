@@ -5,6 +5,7 @@ import android.content.ContentResolver;
 import android.content.Intent;
 import android.content.UriPermission;
 import android.database.Cursor;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Build;
@@ -63,6 +64,12 @@ public class MainActivity extends Activity {
         super.onCreate(b);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
+        // Stay clear of status/nav bars (edge-to-edge on newer Android) and force readable colours
+        // (some e-ink/OEM themes draw light text on a white window).
+        root.setFitsSystemWindows(true);
+        int pad = (int) (16 * getResources().getDisplayMetrics().density);
+        root.setPadding(pad, pad * 3, pad, pad);
+        root.setBackgroundColor(Color.WHITE);
         LinearLayout bar = new LinearLayout(this);
         Button pick = new Button(this);
         pick.setText("Pick folder");
@@ -81,6 +88,8 @@ public class MainActivity extends Activity {
         out = new TextView(this);
         out.setTypeface(Typeface.MONOSPACE);
         out.setTextSize(11);
+        out.setTextColor(Color.BLACK);
+        out.setText("KO SAF spike v0.2 - tap \"Pick folder\" and choose a folder with a few books.\n\n");
         out.setTextIsSelectable(true);
         sv.addView(out);
         root.addView(sv);

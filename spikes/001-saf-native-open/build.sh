@@ -8,7 +8,7 @@ PLAT="$ANDROID_HOME/platforms/android-35/android.jar"
 
 rm -rf build && mkdir -p build/classes build/dex
 "$BT/aapt2" link -o build/base.apk --manifest AndroidManifest.xml -I "$PLAT" \
-    --min-sdk-version 30 --target-sdk-version 35
+    --min-sdk-version 30 --target-sdk-version 34
 # JDK bootclasspath (for LambdaMetafactory) + android.jar on the classpath; d8 desugars lambdas.
 javac -nowarn -Xlint:-options --release 8 -classpath "$PLAT" \
     -d build/classes src/org/koreader/safspike/*.java
