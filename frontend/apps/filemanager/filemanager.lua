@@ -752,6 +752,17 @@ function FileManager:getPlusDialogButtons()
         end
 
         if Device:canImportFiles() then
+            if Device.canOpenSafDocuments and Device:canOpenSafDocuments() then
+                table.insert(buttons, 4, {
+                    {
+                        text = _("Open document (system picker)"),
+                        callback = function()
+                            UIManager:close(self.plus_dialog)
+                            Device:openSafDocument()
+                        end,
+                    },
+                })
+            end
             table.insert(buttons, 4, { -- always after "Paste" button
                 {
                     text = _("Import files here"),

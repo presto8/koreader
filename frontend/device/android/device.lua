@@ -202,6 +202,21 @@ function Device:init()
                             require("apps/reader/readerui"):doShowReader(new_file)
                         end)
                     else
+                        -- scoped storage: a document picked with the system picker?
+                        local saf_fd, saf_name
+                        if android.getPendingSafDocument then
+                            saf_fd, saf_name = android.getPendingSafDocument()
+                            logger.info("SAF pending:", saf_fd, saf_name)
+                        end
+                        if saf_fd then
+                            local saf_path = Device:registerSafDocument(saf_fd, saf_name)
+                            if saf_path then
+                                UIManager:scheduleIn(0.2, function()
+                                    require("apps/reader/readerui"):showReader(saf_path)
+                                end)
+                            end
+                            return
+                        end
                         -- check if we're resuming from importing content.
                         local content_path = android.getLastImportedPath()
                         if content_path ~= nil then
@@ -505,6 +520,10 @@ function Device:canExecuteScript(file)
 end
 
 function Device:isValidPath(path)
+    -- scoped storage: documents opened through the native /saf/ shim
+    if path and path:sub(1, 5) == "/saf/" then
+        return false
+    end
     -- the fast check
     if android.isPathInsideSandbox(path) then
         return true
@@ -519,6 +538,37 @@ function Device:isValidPath(path)
     else
         return false
     end
+end
+
+--- Scoped storage: hand a SAF file descriptor to the native shim in libkoreader-monolibtic,
+-- which serves open/fopen/stat of the returned "/saf/<fd>/<name>" path from that fd.
+function Device:registerSafDocument(fd, name)
+    local ffi = require("ffi")
+    if not self._saf_shim then
+        ffi.cdef[[const char *ko_saf_register(int fd, const char *name);]]
+        local ok, lib = pcall(ffi.load, android.nativeLibraryDir .. "/libkoreader-monolibtic.so")
+        if not ok then
+            logger.err("SAF shim: cannot load monolibtic:", lib)
+            return
+        end
+        self._saf_shim = lib
+    end
+    local p = self._saf_shim.ko_saf_register(fd, name or "document")
+    if p == nil then
+        logger.err("SAF shim: register failed for fd", fd)
+        return
+    end
+    local path = ffi.string(p)
+    logger.info("SAF shim: fd", fd, "->", path)
+    return path
+end
+
+function Device:canOpenSafDocuments()
+    return android.isScopedStorage and android.isScopedStorage()
+end
+
+function Device:openSafDocument()
+    android.safOpenDocument()
 end
 
 function Device:showLightDialog()

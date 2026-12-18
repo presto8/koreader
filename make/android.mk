@@ -54,6 +54,8 @@ ANDROID_FLAVOR ?= Rocks
 # ANDROID_APP_ID_SUFFIX= to build the stock identity.
 ANDROID_APP_NAME ?= PKOReader
 ANDROID_APP_ID_SUFFIX ?= .pk
+# Scoped storage (no All-files access; books via the system picker + native /saf/ shim).
+ANDROID_SCOPED_STORAGE ?= true
 
 ifneq (,$(CI))
   GRADLE_FLAGS ?= --console=plain --no-daemon -x lintVital$(ANDROID_ARCH)RocksRelease
@@ -118,6 +120,7 @@ update-apk: all
 		-PsevenZipLib='$(if $(MONOLIBTIC),koreader-monolibtic,7z)' \
 		-PprojectName='$(ANDROID_APP_NAME)' \
 		-PappIdSuffix='$(ANDROID_APP_ID_SUFFIX)' \
+		-PscopedStorage='$(ANDROID_SCOPED_STORAGE)' \
 		-PversCode='$(ANDROID_VERSION)' \
 		-PversName='$(ANDROID_NAME)' \
 		$(GRADLE_FLAGS) \
