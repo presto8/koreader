@@ -49,6 +49,11 @@ ANDROID_ASSETS = $(ANDROID_LAUNCHER_BUILD)/assets
 ANDROID_ASSETS_COMPRESSION ?= -m0=lzma2 -mx=9
 ANDROID_LIBS = $(ANDROID_LAUNCHER_BUILD)/libs/$(ANDROID_ABI)
 ANDROID_FLAVOR ?= Rocks
+# Side-by-side build: own app name, package id and data dir (/sdcard/<name lowercased>),
+# so it installs next to the official KOReader. Use ANDROID_APP_NAME=KOReader
+# ANDROID_APP_ID_SUFFIX= to build the stock identity.
+ANDROID_APP_NAME ?= PKOReader
+ANDROID_APP_ID_SUFFIX ?= .pk
 
 ifneq (,$(CI))
   GRADLE_FLAGS ?= --console=plain --no-daemon -x lintVital$(ANDROID_ARCH)RocksRelease
@@ -111,7 +116,8 @@ update-apk: all
 		-PbuildDir='$(abspath $(ANDROID_LAUNCHER_BUILD))' \
 		-PlibsPath='$(abspath $(dir $(ANDROID_LIBS)))' \
 		-PsevenZipLib='$(if $(MONOLIBTIC),koreader-monolibtic,7z)' \
-		-PprojectName='KOReader' \
+		-PprojectName='$(ANDROID_APP_NAME)' \
+		-PappIdSuffix='$(ANDROID_APP_ID_SUFFIX)' \
 		-PversCode='$(ANDROID_VERSION)' \
 		-PversName='$(ANDROID_NAME)' \
 		$(GRADLE_FLAGS) \
