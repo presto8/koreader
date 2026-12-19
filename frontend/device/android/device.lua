@@ -4,6 +4,7 @@ local Geom = require("ui/geometry")
 local Generic = require("device/generic/device")
 local UIManager
 local ffi = require("ffi")
+local bit = require("bit")
 local C = ffi.C
 local FFIUtil = require("ffi/util")
 local lfs = require("libs/libkoreader-lfs")
@@ -536,9 +537,9 @@ function Device:canExecuteScript(file)
 end
 
 function Device:isValidPath(path)
-    -- scoped storage: virtual /saf paths are read-only (no import/move into them)
+    -- scoped storage: virtual /saf paths are valid only inside writable library folders
     if path and (path == "/saf" or path:sub(1, 5) == "/saf/") then
-        return false
+        return self:isSafWritable(path)
     end
     -- the fast check
     if android.isPathInsideSandbox(path) then
@@ -560,7 +561,7 @@ end
 -- Paths under /saf/ are served by the shim inside libkoreader-monolibtic:
 --   /saf/.fd/<fd>/<name>  single documents opened with the system picker,
 --   /saf/<Folder>/...     library folders (persisted tree grants, listed via JNI).
--- Lua's own io library (libluajit) and realpath() aren't wrapped, so patch those here.
+-- Lua's own io/os libraries (libluajit) and realpath() aren't wrapped, so patch those here.
 function Device:_initSafShim()
     if self._saf_shim ~= nil then return self._saf_shim end
     self._saf_shim = false
@@ -569,6 +570,10 @@ function Device:_initSafShim()
 const char *ko_saf_register(int fd, const char *name);
 int ko_saf_init(void *vm, void *activity);
 int ko_saf_open(const char *path);
+int ko_saf_open_flags(const char *path, int flags);
+int ko_saf_remove(const char *path, int mode);
+int ko_saf_rename(const char *from, const char *to);
+int ko_saf_mkdir(const char *path);
 ]]
     local ok, lib = pcall(ffi.load, android.nativeLibraryDir .. "/libkoreader-monolibtic.so")
     if not ok then
@@ -593,9 +598,14 @@ int ko_saf_open(const char *path);
         end
         return orig_realpath(path)
     end
-    -- io.open(): read-only access to /saf paths through the shim. A provider fd can't be turned
-    -- into a Lua file (reopening /proc/self/fd/N is denied by FUSE), so return a small file-like
-    -- object over the fd supporting what KOReader uses: read(n|"*a"|"*l"), seek, lines, close.
+    local function errstr(path)
+        local err = ffi.errno()
+        return path .. ": " .. ffi.string(C.strerror(err)), err
+    end
+    -- io.open(): access to /saf paths through the shim. A provider fd can't be turned into a Lua
+    -- file (reopening /proc/self/fd/N is denied by FUSE), so return a small file-like object over
+    -- the fd supporting what KOReader uses: read(n|"*a"|"*l"), write, seek, lines, flush, close.
+    -- Library folders are writable when their grant is; single picked documents are read-only.
     local SafFile = {}
     SafFile.__index = SafFile
     local buf = ffi.new("uint8_t[?]", 65536)
@@ -642,27 +652,123 @@ int ko_saf_open(const char *path);
         if self.fd >= 0 then C.close(self.fd); self.fd = -1 end
         return true
     end
-    function SafFile:write() return nil, "Read-only file system" end
-    function SafFile:flush() return true end
+    function SafFile:write(...)
+        if self.fd < 0 then return nil, "closed file" end
+        if not self.writable then return nil, "Bad file descriptor", 9 end
+        for i = 1, select("#", ...) do
+            local data = tostring((select(i, ...)))
+            local off, len = 0, #data
+            while off < len do
+                local w = tonumber(C.write(self.fd, ffi.cast("const char *", data) + off, len - off))
+                if w <= 0 then
+                    local err = ffi.errno()
+                    return nil, ffi.string(C.strerror(err)), err
+                end
+                off = off + w
+            end
+        end
+        return self
+    end
+    function SafFile:flush() return self end
     function SafFile:setvbuf() return true end
+    -- for ffiutil.fsyncOpenedFile(): C.fileno() needs a FILE*, so expose the raw fd instead
+    function SafFile:getfd() return self.fd end
+
+    local O_RDONLY, O_WRONLY, O_RDWR = 0, 1, 2
+    local O_CREAT, O_TRUNC, O_APPEND = 64, 512, 1024 -- bionic/Linux values
+    local function mode_flags(mode)
+        local plus = mode:find("+", 1, true) ~= nil
+        local m = mode:sub(1, 1)
+        if m == "r" then return plus and O_RDWR or O_RDONLY, plus end
+        if m == "w" then return bit.bor(plus and O_RDWR or O_WRONLY, O_CREAT, O_TRUNC), true end
+        if m == "a" then return bit.bor(plus and O_RDWR or O_WRONLY, O_CREAT, O_APPEND), true end
+    end
 
     local orig_io_open = io.open
     io.open = function(path, mode) -- luacheck: ignore 122
         if is_saf(path) then
             mode = mode or "r"
-            if mode:find("[wa+]") then
-                return nil, path .. ": Read-only file system", 30
-            end
-            local fd = lib.ko_saf_open(path)
-            if fd < 0 then
-                return nil, path .. ": No such file or directory", 2
-            end
-            return setmetatable({ fd = fd }, SafFile)
+            local flags, writable = mode_flags(mode)
+            if not flags then return nil, path .. ": Invalid argument", 22 end
+            local fd = lib.ko_saf_open_flags(path, flags)
+            if fd < 0 then return nil, errstr(path) end
+            return setmetatable({ fd = fd, writable = writable }, SafFile)
         end
         return orig_io_open(path, mode)
     end
+
+    -- os.remove/os.rename live in libluajit (not wrapped): route /saf paths to the shim.
+    local orig_os_remove = os.remove
+    os.remove = function(path) -- luacheck: ignore 122
+        if is_saf(path) then
+            if lib.ko_saf_remove(path, 2) ~= 0 then return nil, errstr(path) end
+            return true
+        end
+        return orig_os_remove(path)
+    end
+    local orig_os_rename = os.rename
+    os.rename = function(from, to) -- luacheck: ignore 122
+        if is_saf(from) or is_saf(to) then
+            if lib.ko_saf_rename(from, to) ~= 0 then return nil, errstr(from) end
+            return true
+        end
+        return orig_os_rename(from, to)
+    end
+    -- dofile/loadfile read through libluajit's own fopen: load /saf files via our io.open.
+    local function saf_loadfile(path)
+        local f, err = io.open(path, "rb")
+        if not f then return nil, err end
+        local data = f:read("*a")
+        f:close()
+        return loadstring(data, "@" .. path)
+    end
+    local orig_loadfile = loadfile
+    loadfile = function(path, ...) -- luacheck: ignore 121
+        if is_saf(path) then return saf_loadfile(path) end
+        return orig_loadfile(path, ...)
+    end
+    local orig_dofile = dofile
+    dofile = function(path) -- luacheck: ignore 121
+        if is_saf(path) then
+            local fn, err = saf_loadfile(path)
+            if not fn then error(err, 2) end
+            return fn()
+        end
+        return orig_dofile(path)
+    end
+    -- fsync helpers call C.fileno(luafile) / open(dir): make them no-ops for /saf
+    -- (providers persist on close).
+    local orig_fsync_file = FFIUtil.fsyncOpenedFile
+    FFIUtil.fsyncOpenedFile = function(f, ...)
+        if type(f) == "table" and getmetatable(f) == SafFile then
+            if f.fd >= 0 then C.fsync(f.fd) end
+            return true
+        end
+        return orig_fsync_file(f, ...)
+    end
+    local orig_fsync_dir = FFIUtil.fsyncDirectory
+    FFIUtil.fsyncDirectory = function(path, ...)
+        if is_saf(path) then return true end
+        return orig_fsync_dir(path, ...)
+    end
     logger.info("SAF shim: ready")
     return lib
+end
+
+--- Scoped storage: can we write inside this /saf path (library folder with a write grant)?
+function Device:isSafWritable(path)
+    if not self._saf_shim or type(path) ~= "string" then return false end
+    if path:sub(1, 5) ~= "/saf/" or path:sub(1, 9) == "/saf/.fd/" then return false end
+    -- walk up to an existing ancestor (the file may not exist yet)
+    local p = path:gsub("/+$", "")
+    while p ~= "/saf" and p ~= "" do
+        local attr = lfs.attributes(p)
+        if attr then
+            return attr.permissions and attr.permissions:sub(2, 2) == "w" or false
+        end
+        p = p:match("^(.*)/[^/]*$") or ""
+    end
+    return false
 end
 
 --- Scoped storage: hand a SAF file descriptor to the native shim, which serves
