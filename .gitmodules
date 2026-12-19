@@ -4,6 +4,7 @@
 [submodule "platform/android/luajit-launcher"]
 	path = platform/android/luajit-launcher
 	url = https://github.com/presto8/android-luajit-launcher.git
+	branch = pkoreader
 [submodule "test"]
 	path = test
 	url = https://github.com/koreader/test-data.git
@@ -18,3 +19,4 @@
 	shallow = true
 [submodule "base"]
 	url = https://github.com/presto8/koreader-base.git
+	branch = scoped-storage
