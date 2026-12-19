@@ -1376,21 +1376,73 @@ function FileManager:showFiles(path, focused_file, selected_files)
     UIManager:show(file_manager)
 end
 
+--- Scoped storage (Android): /saf paths are virtual, external mv/cp can't see them.
+local function is_saf(path)
+    return type(path) == "string" and path:sub(1, 5) == "/saf/"
+end
+
+-- `to` may be an existing directory (mv/cp semantics): then the target is to/basename(from)
+local function resolveTarget(from, to)
+    if lfs.attributes(to, "mode") == "directory" then
+        return to:gsub("/+$", "") .. "/" .. from:match("([^/]+)/*$")
+    end
+    return to
+end
+
+local function copyTree(from, to)
+    local mode = lfs.attributes(from, "mode")
+    if mode == "directory" then
+        if lfs.attributes(to, "mode") ~= "directory" and not lfs.mkdir(to) then return false end
+        for name in lfs.dir(from) do
+            if name ~= "." and name ~= ".." then
+                if not copyTree(from .. "/" .. name, to .. "/" .. name) then return false end
+            end
+        end
+        return true
+    end
+    return ffiUtil.copyFile(from, to) == nil
+end
+
+local function removeTree(path)
+    if lfs.attributes(path, "mode") == "directory" then
+        for name in lfs.dir(path) do
+            if name ~= "." and name ~= ".." then
+                if not removeTree(path .. "/" .. name) then return false end
+            end
+        end
+    end
+    return os.remove(path) and true or false
+end
+
 --- A shortcut to execute mv.
 -- @treturn boolean result of mv command
 function FileManager:moveFile(from, to)
+    if is_saf(from) or is_saf(to) then
+        to = resolveTarget(from, to)
+        -- same directory: a real rename; otherwise copy + delete
+        if from:match("^(.*)/") == to:match("^(.*)/") and os.rename(from, to) then
+            return true
+        end
+        return copyTree(from, to) and removeTree(from)
+    end
     return ffiUtil.execute(self.mv_bin, from, to) == 0
 end
 
 --- A shortcut to execute cp.
 -- @treturn boolean result of cp command
 function FileManager:copyFileFromTo(from, to)
+    if is_saf(from) or is_saf(to) then
+        return copyTree(from, resolveTarget(from, to))
+    end
     return ffiUtil.execute(self.cp_bin, from, to) == 0
 end
 
 --- A shortcut to execute cp recursively.
 -- @treturn boolean result of cp command
 function FileManager:copyRecursive(from, to)
+    if is_saf(from) or is_saf(to) then
+        return copyTree(from, resolveTarget(from, to))
+    end
     return ffiUtil.execute(self.cp_bin, "-r", from, to ) == 0
 end
 
