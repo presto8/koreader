@@ -692,6 +692,33 @@ function Device:getLibraryFolders()
     return android.getLibraryFolders()
 end
 
+--- Scoped storage: open library-folder files in this (main) process so that a forked
+-- subprocess, which can't call into the JVM, can read them through inherited descriptors.
+function Device:safPreopen(paths)
+    local lib = self._saf_shim
+    if not lib then return end
+    if not self._saf_preopen_cdef then
+        ffi.cdef[[
+int ko_saf_preopen(const char *path);
+void ko_saf_preopen_clear(void);
+]]
+        self._saf_preopen_cdef = true
+    end
+    local n = 0
+    for _, path in ipairs(paths) do
+        if type(path) == "string" and path:sub(1, 5) == "/saf/" and path:sub(1, 9) ~= "/saf/.fd/" then
+            if lib.ko_saf_preopen(path) >= 0 then n = n + 1 end
+        end
+    end
+    logger.dbg("SAF shim: pre-opened", n, "files for subprocess")
+end
+
+function Device:safPreopenClear()
+    if self._saf_shim and self._saf_preopen_cdef then
+        self._saf_shim.ko_saf_preopen_clear()
+    end
+end
+
 function Device:addLibraryFolder()
     android.addLibraryFolder()
 end
