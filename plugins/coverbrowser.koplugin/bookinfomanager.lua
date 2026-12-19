@@ -717,8 +717,19 @@ function BookInfoManager:extractInBackground(files)
         Device:enableCPUCores(2)
     end
 
+    -- Scoped storage (Android): open library-folder files here, the subprocess can't
+    if Device.safPreopen then
+        local paths = {}
+        for idx = 1, #files do paths[idx] = files[idx].filepath end
+        Device:safPreopen(paths)
+    end
+
     -- Run task in sub-process, and remember its pid
     local task_pid = FFIUtil.runInSubProcess(task)
+    -- The child has inherited the descriptors; the parent doesn't need them
+    if Device.safPreopenClear then
+        Device:safPreopenClear()
+    end
     if not task_pid then
         logger.warn("Failed launching background extraction sub-process (fork failed)")
         return false -- let caller know it failed
