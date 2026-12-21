@@ -715,16 +715,24 @@ int ko_saf_mkdir(const char *path);
         return orig_os_rename(from, to)
     end
     -- dofile/loadfile read through libluajit's own fopen: load /saf files via our io.open.
-    local function saf_loadfile(path)
+    -- Honour loadfile's mode/env arguments (DocSettings loads sidecars as text into an empty env).
+    local function saf_loadfile(path, mode, env)
         local f, err = io.open(path, "rb")
         if not f then return nil, err end
         local data = f:read("*a")
         f:close()
-        return loadstring(data, "@" .. path)
+        local is_binary = data:byte(1) == 27
+        if mode and not mode:find(is_binary and "b" or "t", 1, true) then
+            return nil, string.format("attempt to load a %s chunk (mode is '%s')",
+                is_binary and "binary" or "text", mode)
+        end
+        local fn, lerr = loadstring(data, "@" .. path)
+        if fn and env ~= nil then setfenv(fn, env) end
+        return fn, lerr
     end
     local orig_loadfile = loadfile
     loadfile = function(path, ...) -- luacheck: ignore 121
-        if is_saf(path) then return saf_loadfile(path) end
+        if is_saf(path) then return saf_loadfile(path, ...) end
         return orig_loadfile(path, ...)
     end
     local orig_dofile = dofile
