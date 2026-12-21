@@ -283,7 +283,6 @@ else
         local ReaderUI = require("apps/reader/readerui")
         -- Instantiate RD
         ReaderUI:showReader(last_file)
-        exit_code = UIManager:run()
     else
         local FileManager = require("apps/filemanager/filemanager")
         local home_dir = G_reader_settings:readSetting("home_dir") or Device.home_dir or lfs.currentdir()
@@ -298,8 +297,27 @@ else
         elseif start_with == "folder_shortcuts" then
             FileManager.instance.folder_shortcuts:onShowFolderShortcutsDialog()
         end
-        exit_code = UIManager:run()
     end
+    -- On first run with scoped storage and no library folders yet, prompt the user to pick one.
+    if Device.canOpenSafDocuments and Device:canOpenSafDocuments()
+            and not G_reader_settings:isTrue("saf_folder_prompted") then
+        G_reader_settings:makeTrue("saf_folder_prompted")
+        if #Device:getLibraryFolders() == 0 then
+            local ConfirmBox = require("ui/widget/confirmbox")
+            UIManager:nextTick(function()
+                UIManager:show(ConfirmBox:new{
+                    text = _("Choose a dedicated folder where your books are stored (for example, Books or Ebooks). Android does not allow selecting the root of internal storage or Download — you can create a new folder in the picker if needed.\n\nYou can add or remove library folders later from the '+' menu."),
+                    ok_text = _("Choose folder"),
+                    cancel_text = _("Later"),
+                    ok_callback = function()
+                        G_reader_settings:flush()
+                        Device:addLibraryFolder()
+                    end,
+                })
+            end)
+        end
+    end
+    exit_code = UIManager:run()
 end
 
 -- Exit

@@ -225,7 +225,11 @@ function Device:init()
                         -- scoped storage: a library folder was just added or removed?
                         if android.consumeLibraryChanged and android.consumeLibraryChanged() then
                             local FileManager = require("apps/filemanager/filemanager")
+                            local ReaderUI = require("apps/reader/readerui")
                             UIManager:scheduleIn(0.5, function()
+                                if ReaderUI.instance then
+                                    ReaderUI.instance:onClose()
+                                end
                                 if FileManager.instance then
                                     FileManager.instance.file_chooser:changeToPath("/saf")
                                 else
