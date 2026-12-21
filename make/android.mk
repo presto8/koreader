@@ -49,13 +49,11 @@ ANDROID_ASSETS = $(ANDROID_LAUNCHER_BUILD)/assets
 ANDROID_ASSETS_COMPRESSION ?= -m0=lzma2 -mx=9
 ANDROID_LIBS = $(ANDROID_LAUNCHER_BUILD)/libs/$(ANDROID_ABI)
 ANDROID_FLAVOR ?= Rocks
-# Side-by-side build: own app name, package id and data dir (/sdcard/<name lowercased>),
-# so it installs next to the official KOReader. Use ANDROID_APP_NAME=KOReader
-# ANDROID_APP_ID_SUFFIX= to build the stock identity.
+# Side-by-side build: own app name and package id, so it installs next to the official
+# KOReader. Use ANDROID_APP_NAME=KOReader ANDROID_APP_ID_SUFFIX= to build the stock identity.
+# No storage permissions are requested: books come through the Storage Access Framework.
 ANDROID_APP_NAME ?= PKOReader
 ANDROID_APP_ID_SUFFIX ?= .pk
-# Scoped storage (no All-files access; books via the system picker + native /saf/ shim).
-ANDROID_SCOPED_STORAGE ?= true
 
 ifneq (,$(CI))
   GRADLE_FLAGS ?= --console=plain --no-daemon -x lintVital$(ANDROID_ARCH)RocksRelease
@@ -120,7 +118,6 @@ update-apk: all
 		-PsevenZipLib='$(if $(MONOLIBTIC),koreader-monolibtic,7z)' \
 		-PprojectName='$(ANDROID_APP_NAME)' \
 		-PappIdSuffix='$(ANDROID_APP_ID_SUFFIX)' \
-		-PscopedStorage='$(ANDROID_SCOPED_STORAGE)' \
 		-PversCode='$(ANDROID_VERSION)' \
 		-PversName='$(ANDROID_NAME)' \
 		$(GRADLE_FLAGS) \

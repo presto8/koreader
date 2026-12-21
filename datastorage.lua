@@ -19,8 +19,9 @@ function DataStorage:getDataDir()
     if os.getenv("KO_HOME") then
         data_dir = os.getenv("KO_HOME")
     elseif isAndroid then
-        -- Per-app data dir: "KOReader" -> /sdcard/koreader (unchanged); side-by-side builds such
-        -- as "PKOReader" -> /sdcard/pkoreader, so the two installs don't share settings/caches.
+        -- Per-app data dir inside app-specific external storage
+        -- (/sdcard/Android/data/<package>/files/<name lowercased>): no storage permission needed,
+        -- and side-by-side builds such as "PKOReader" don't share settings/caches with KOReader.
         local app_name = (android.prop and android.prop.name or "KOReader"):lower()
         data_dir = android.getExternalStoragePath() .. "/" .. app_name
     elseif os.getenv("UBUNTU_APPLICATION_ISOLATION") then
